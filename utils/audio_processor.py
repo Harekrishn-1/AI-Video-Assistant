@@ -1,69 +1,58 @@
-import yt_dlp
-from pydub import AudioSegment
 import os
 
-DOWNLOAD_DIR = 'utils/downloads'
+import yt_dlp
+from pydub import AudioSegment
+
+DOWNLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 
 def download_youtube_audio(url: str) -> str:
-    output_path = os.path.join(DOWNLOAD_DIR, "%(title)s.%(ext)s")
     ydl_opts = {
         "format": "bestaudio/best",
-        "outtmpl": output_path,
+        "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
+        "noplaylist": True,
         "postprocessors": [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "wav",
-                "preferredquality": "192",
-            }
+            {"key": "FFmpegExtractAudio", "preferredcodec": "wav"}
         ],
         "quiet": True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
-        filename = ydl.prepare_filename(info).replace(".webm", ".wav").replace(".m4a", ".wav")
-    return filename
+        return os.path.splitext(ydl.prepare_filename(info))[0] + ".wav"
 
-# data=download_youtube_audio("https://youtu.be/EyC5yJVLlUM")
 
 def convert_to_wav(input_path: str) -> str:
-    """Convert any audio/video file to WAV format using pydub."""
+    """Convert any audio/video file to 16 kHz mono WAV."""
     output_path = os.path.splitext(input_path)[0] + "_converted.wav"
     audio = AudioSegment.from_file(input_path)
-    audio = audio.set_channels(1).set_frame_rate(16000)  # 16khz
+    audio = audio.set_channels(1).set_frame_rate(16000)
     audio.export(output_path, format="wav")
     return output_path
 
-# final_data=convert_to_wav(data)
 
 def chunk_audio(wav_path: str, chunk_minutes: int = 10) -> list:
     audio = AudioSegment.from_wav(wav_path)
     chunk_ms = chunk_minutes * 60 * 1000
 
     chunks = []
-
     for i, start in enumerate(range(0, len(audio), chunk_ms)):
-        chunk = audio[start: start + chunk_ms]
         chunk_path = f"{wav_path}_chunk_{i}.wav"
-        chunk.export(chunk_path, format="wav")
-
+        audio[start : start + chunk_ms].export(chunk_path, format="wav")
         chunks.append(chunk_path)
-
     return chunks
 
-# print(chunk_audio(final_data))
 
 def process_input(source: str) -> list:
-    if source.startswith("http://") or source.startswith("https://"):
+    source = source.strip().strip("'\"")  # drag-and-drop paths often have quotes
+
+    if source.startswith(("http://", "https://")):
         print("Detected YouTube URL. Downloading audio...")
-        wav_path = download_youtube_audio(source)
-    else:
-        print("Detected local file. Converting to WAV...")
-        wav_path = convert_to_wav(source)
+        source = download_youtube_audio(source)
+    elif not os.path.isfile(source):
+        raise FileNotFoundError(f"File not found: {source}")
 
-    print("Chunking audio...")
-    chunks = chunk_audio(wav_path)
-    print(f"Audio ready — {len(chunks)} chunk(s) created.")
+    print("Converting and chunking audio...")
+    chunks = chunk_audio(convert_to_wav(source))
+    print(f"Audio ready: {len(chunks)} chunk(s) created.")
     return chunks
-
