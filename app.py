@@ -1,13 +1,16 @@
+import html
+import os
+
 import streamlit as st
-import time
 from dotenv import load_dotenv
+
+load_dotenv()  # must run before the core imports
+
 from utils.audio_processor import process_input
 from core.transcriber import transcribe_all
 from core.summarizer import summarize, generate_title
 from core.extractor import extract_action_items, extract_key_decisions, extract_questions
 from core.rag_engine import build_rag_chain, ask_question
-
-load_dotenv()
 
 # ─── Page Config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -307,27 +310,9 @@ label { color: var(--text-muted) !important; font-size: 0.8rem !important; }
 for key, default in {
     "result": None,
     "chat_history": [],
-    "processing": False,
-    "pipeline_done": False,
-    "pipeline_steps": {},
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
-
-# ─── Helpers ────────────────────────────────────────────────────────────────────
-def step_status(steps: dict, key: str) -> str:
-    s = steps.get(key, "pending")
-    if s == "active":  return "dot-active"
-    if s == "done":    return "dot-done"
-    return "dot-pending"
-
-def render_step_bar(label: str, key: str, icon: str):
-    css = step_status(st.session_state.pipeline_steps, key)
-    st.markdown(f"""
-    <div class="status-bar">
-        <div class="status-dot {css}"></div>
-        <span>{icon} {label}</span>
-    </div>""", unsafe_allow_html=True)
 
 # ─── Sidebar ────────────────────────────────────────────────────────────────────
 with st.sidebar:
@@ -342,68 +327,47 @@ with st.sidebar:
 
     run_btn = st.button("⚡  Analyse", use_container_width=True)
 
-    if st.session_state.pipeline_done:
-        st.markdown("---")
-        st.markdown('<span class="badge badge-green">Pipeline Status</span>', unsafe_allow_html=True)
-        for step, icon, label in [
-            ("audio",      "🔊", "Audio Processing"),
-            ("transcript", "📝", "Transcription"),
-            ("title",      "🏷️", "Title Generation"),
-            ("summary",    "📋", "Summarisation"),
-            ("extract",    "🔍", "Extraction"),
-            ("rag",        "🧠", "RAG Engine"),
-        ]:
-            render_step_bar(label, step, icon)
-
 # ─── Main Area ──────────────────────────────────────────────────────────────────
 st.markdown('<div class="hero-title">AI Video Assistant</div>', unsafe_allow_html=True)
 st.markdown('<div class="hero-sub">Transcribe · Summarise · Chat with your meetings</div>', unsafe_allow_html=True)
 st.markdown("---")
 
 # ── Run Pipeline ────────────────────────────────────────────────────────────────
+def missing_keys(lang: str) -> list:
+    needed = ["MISTRAL_API_KEY"] + (["SARVAM_API_KEY"] if lang == "hinglish" else [])
+    return [key for key in needed if not os.getenv(key)]
+
+
 if run_btn:
     if not source.strip():
         st.error("Please enter a YouTube URL or file path.")
+    elif missing_keys(language):
+        st.error(f"Add these to your .env file and restart: {', '.join(missing_keys(language))}")
     else:
-        st.session_state.pipeline_done = False
         st.session_state.result = None
         st.session_state.chat_history = []
-        st.session_state.pipeline_steps = {}
 
-        progress_placeholder = st.empty()
-
-        def update_step(key, state):
-            st.session_state.pipeline_steps[key] = state
-
+        status = st.status("⚙️ Pipeline running…", expanded=True)
         try:
-            with progress_placeholder.container():
-                st.info("⚙️ Pipeline running — see sidebar for live status…")
-
-            update_step("audio", "active")
+            status.write("🔊 Processing audio")
             chunks = process_input(source)
-            update_step("audio", "done")
 
-            update_step("transcript", "active")
+            status.write(f"📝 Transcribing {len(chunks)} chunk(s)")
             transcript = transcribe_all(chunks, language)
-            update_step("transcript", "done")
 
-            update_step("title", "active")
+            status.write("🏷️ Generating title")
             title = generate_title(transcript)
-            update_step("title", "done")
 
-            update_step("summary", "active")
+            status.write("📋 Summarising")
             summary = summarize(transcript)
-            update_step("summary", "done")
 
-            update_step("extract", "active")
-            action_items  = extract_action_items(transcript)
-            decisions     = extract_key_decisions(transcript)
-            questions     = extract_questions(transcript)
-            update_step("extract", "done")
+            status.write("🔍 Extracting action items, decisions and questions")
+            action_items = extract_action_items(transcript)
+            decisions = extract_key_decisions(transcript)
+            questions = extract_questions(transcript)
 
-            update_step("rag", "active")
+            status.write("🧠 Building the RAG engine")
             rag_chain = build_rag_chain(transcript)
-            update_step("rag", "done")
 
             st.session_state.result = {
                 "title": title,
@@ -414,19 +378,19 @@ if run_btn:
                 "open_questions": questions,
                 "rag_chain": rag_chain,
             }
-            st.session_state.pipeline_done = True
-            progress_placeholder.success("✅ Analysis complete!")
-            time.sleep(0.5)
-            progress_placeholder.empty()
-            st.rerun()
-
+            status.update(label="✅ Analysis complete!", state="complete", expanded=False)
         except Exception as e:
-            for k in ["audio","transcript","title","summary","extract","rag"]:
-                if st.session_state.pipeline_steps.get(k) == "active":
-                    st.session_state.pipeline_steps[k] = "pending"
-            progress_placeholder.error(f"❌ Error: {e}")
+            status.update(label="❌ Analysis failed", state="error")
+            st.error(f"Error: {e}")
 
 # ── Results ──────────────────────────────────────────────────────────────────────
+def result_card(heading: str, body: str):
+    # st.markdown without unsafe_allow_html: lists render, raw HTML does not run
+    with st.container(border=True):
+        st.markdown(f"**{heading}**")
+        st.markdown(body)
+
+
 if st.session_state.result:
     r = st.session_state.result
 
@@ -435,91 +399,47 @@ if st.session_state.result:
     <div class="card">
         <div class="card-title">📌 Session Title</div>
         <div style="font-family:'Syne',sans-serif;font-size:1.4rem;font-weight:700;color:var(--text)">
-            {r['title']}
+            {html.escape(r['title'])}
         </div>
     </div>""", unsafe_allow_html=True)
 
     # Top row: summary + transcript
     col1, col2 = st.columns([3, 2], gap="medium")
-
     with col1:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">📋 Summary</div>
-            <div class="card-content">{r['summary']}</div>
-        </div>""", unsafe_allow_html=True)
-
+        result_card("📋 Summary", r["summary"])
     with col2:
         with st.expander("📝 Full Transcript", expanded=False):
-            st.markdown(f'<div class="transcript-box">{r["transcript"]}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="transcript-box">{html.escape(r["transcript"])}</div>', unsafe_allow_html=True)
 
     # Second row: action items | decisions | questions
     c1, c2, c3 = st.columns(3, gap="medium")
-
     with c1:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">✅ Action Items</div>
-            <div class="card-content">{r['action_items']}</div>
-        </div>""", unsafe_allow_html=True)
-
+        result_card("✅ Action Items", r["action_items"])
     with c2:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">🔑 Key Decisions</div>
-            <div class="card-content">{r['key_decisions']}</div>
-        </div>""", unsafe_allow_html=True)
-
+        result_card("🔑 Key Decisions", r["key_decisions"])
     with c3:
-        st.markdown(f"""
-        <div class="card">
-            <div class="card-title">❓ Open Questions</div>
-            <div class="card-content">{r['open_questions']}</div>
-        </div>""", unsafe_allow_html=True)
+        result_card("❓ Open Questions", r["open_questions"])
 
     st.markdown("---")
 
     # ── RAG Chat ──────────────────────────────────────────────────────────────
-    st.markdown('<div style="font-family:\'Syne\',sans-serif;font-size:1.2rem;font-weight:700;margin-bottom:1rem">💬 Chat with your Meeting</div>', unsafe_allow_html=True)
+    st.markdown("### 💬 Chat with your Meeting")
 
-    # Chat history display
-    if st.session_state.chat_history:
-        chat_html = '<div class="chat-container">'
-        for msg in st.session_state.chat_history:
-            if msg["role"] == "user":
-                chat_html += f"""
-                <div class="chat-msg" style="align-items:flex-end">
-                    <span class="chat-label user-label">You</span>
-                    <div class="chat-bubble user-bubble">{msg['content']}</div>
-                </div>"""
-            else:
-                chat_html += f"""
-                <div class="chat-msg" style="align-items:flex-start">
-                    <span class="chat-label bot-label">🤖 Assistant</span>
-                    <div class="chat-bubble bot-bubble">{msg['content']}</div>
-                </div>"""
-        chat_html += '</div>'
-        st.markdown(chat_html, unsafe_allow_html=True)
-    else:
-        st.markdown("""
-        <div class="card" style="text-align:center;padding:2rem">
-            <div style="font-size:2rem;margin-bottom:0.5rem">💬</div>
-            <div style="color:var(--text-muted);font-size:0.85rem">Ask anything about your meeting transcript</div>
-        </div>""", unsafe_allow_html=True)
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
 
-    # Chat input
-    chat_col1, chat_col2 = st.columns([5, 1], gap="small")
-    with chat_col1:
-        user_input = st.text_input("Your question", placeholder="What were the main decisions made?", label_visibility="collapsed")
-    with chat_col2:
-        send_btn = st.button("Send →", use_container_width=True)
-
-    if send_btn and user_input.strip():
-        with st.spinner("Thinking…"):
-            answer = ask_question(r["rag_chain"], user_input.strip())
-        st.session_state.chat_history.append({"role": "user",      "content": user_input.strip()})
-        st.session_state.chat_history.append({"role": "assistant", "content": answer})
-        st.rerun()
+    question = st.chat_input("Ask anything about your meeting transcript")
+    if question and question.strip():
+        try:
+            with st.spinner("Thinking…"):
+                answer = ask_question(r["rag_chain"], question.strip())
+        except Exception as e:
+            st.error(f"Could not get an answer: {e}")
+        else:
+            st.session_state.chat_history.append({"role": "user", "content": question.strip()})
+            st.session_state.chat_history.append({"role": "assistant", "content": answer})
+            st.rerun()
 
     if st.session_state.chat_history:
         if st.button("🗑️ Clear Chat", type="secondary"):

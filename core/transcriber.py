@@ -5,36 +5,36 @@ from pydub import AudioSegment
 
 SARVAM_PIECE_SECONDS = 25
 
-WHISPER_MODEL=os.getenv("WHISPER_MODEL","small")
-SARVAM_API_KEY=os.getenv("SARVAM_API_KEY")
-SARVAM_STT_TRANSLATE_URL = "https://api.sarvam.ai/speech-to-text-translate"
-SARVAM_MODEL = os.getenv("SARVAM_STT_MODEL", "saaras:v3")
+SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
 
 _model=None
 
 def load_model():
     global _model
     if _model is None:
-        print(f"Loading Whisper model: {WHISPER_MODEL} ...")
-        _model=whisper.load_model(WHISPER_MODEL)
+        model_name=os.getenv("WHISPER_MODEL","small")
+        print(f"Loading Whisper model: {model_name} ...")
+        _model=whisper.load_model(model_name)
         print("Whisper model loaded.")
     return _model
 
-def transcribe_chunk_whisper(chunk_path: str, translate: bool=False) -> str:
+def transcribe_chunk_whisper(chunk_path: str) -> str:
     model=load_model()
-    # task="translate" if translate else "transcribe" # ternary if else
     result=model.transcribe(audio=chunk_path)
     return result["text"]
 
 def _send_to_sarvam(piece_path: str) -> str:
     """Send one ≤30s WAV file to Sarvam and return the English transcript."""
-    headers = {"api-subscription-key": SARVAM_API_KEY}
+    headers = {"api-subscription-key": os.getenv("SARVAM_API_KEY")}
 
     with open(piece_path, "rb") as f:
         files = {"file": (os.path.basename(piece_path), f, "audio/wav")}
-        data = {"model": SARVAM_MODEL, "with_diarization": "false"}
+        data = {
+            "model": os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
+            "mode": "translate",  # Hindi/Hinglish speech -> English text
+        }
         response = requests.post(
-            SARVAM_STT_TRANSLATE_URL,
+            SARVAM_STT_URL,
             headers=headers,
             files=files,
             data=data,
@@ -53,7 +53,7 @@ def transcribe_chunk_sarvam(chunk_path: str) -> str:
     Sarvam sync API only accepts ≤30s audio. We split this chunk into
     25-second pieces, send each separately, and join the transcripts.
     """
-    if not SARVAM_API_KEY:
+    if not os.getenv("SARVAM_API_KEY"):
         raise RuntimeError("SARVAM_API_KEY is not set in environment / .env")
 
     audio = AudioSegment.from_wav(chunk_path)
@@ -95,6 +95,10 @@ def transcribe_all(chunks: list, language: str = "english"):
         text=transcribe_chunk(chunk, language=language)
         full_transcript+= text+" "
 
+    full_transcript=full_transcript.strip()
+    if not full_transcript:
+        raise ValueError("No speech was found in this audio.")
+
     print("Transcription completed")
-    return full_transcript.strip()
+    return full_transcript
 
